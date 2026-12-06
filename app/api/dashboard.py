@@ -1,5 +1,6 @@
 """Dashboard API route — aggregated health overview."""
 
+import calendar
 from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -88,11 +89,21 @@ def _get_key_trend_tests(db: Session, patient_id: str):
     return result
 
 
+def _subtract_months(ref_date: date, months: int) -> date:
+    """Subtract calendar months from a date, clamping day to the target month length."""
+    total_months = ref_date.year * 12 + (ref_date.month - 1) - months
+    year, month_zero = divmod(total_months, 12)
+    month = month_zero + 1
+    max_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(ref_date.day, max_day))
+
+
 def _compute_trend(
     db: Session,
     patient_id: str,
     canonical_test_name: str,
     start_date: Optional[date] = None,
+    period: Optional[str] = None,
 ) -> Optional[TrendResponse]:
     """Compute trend data for a specific test — all calculations in Python."""
     observations = ObservationRepository.get_trend_data(db, patient_id, canonical_test_name)
@@ -120,6 +131,12 @@ def _compute_trend(
 
     total_data_points = len(all_pairs)
     latest_available_date = all_pairs[-1][0].date
+
+    if start_date is None and period and period != "all":
+        period_months = {"3m": 3, "6m": 6, "1y": 12, "3y": 36}
+        months = period_months.get(period)
+        if months:
+            start_date = _subtract_months(latest_available_date, months)
 
     filtered_pairs = (
         [(dp, obs) for dp, obs in all_pairs if dp.date >= start_date]

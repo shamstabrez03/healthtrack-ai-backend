@@ -231,3 +231,38 @@ def test_dashboard_and_trends_orm_queries():
         assert "Upload your diagnostic reports" not in guidance.dos[0]
     finally:
         db.close()
+
+
+def test_historical_period_anchored_to_latest_record():
+    """Verify 3M/6M/1Y anchor to the patient's latest recorded test date (e.g. 2025-01-01 to 2025-07-10)."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from app.api.dashboard import _compute_trend
+
+    obs1 = SimpleNamespace(
+        test_name="HbA1c", report_date=date(2025, 1, 1), value_numeric=7.5, unit="%",
+        status="attention", report_id="r1", reference_low=4.0, reference_high=5.6, reference_text="4.0-5.6",
+    )
+    obs2 = SimpleNamespace(
+        test_name="HbA1c", report_date=date(2025, 4, 15), value_numeric=7.0, unit="%",
+        status="attention", report_id="r2", reference_low=4.0, reference_high=5.6, reference_text="4.0-5.6",
+    )
+    obs3 = SimpleNamespace(
+        test_name="HbA1c", report_date=date(2025, 7, 10), value_numeric=6.4, unit="%",
+        status="attention", report_id="r3", reference_low=4.0, reference_high=5.6, reference_text="4.0-5.6",
+    )
+
+    with patch("app.api.dashboard.ObservationRepository.get_trend_data", return_value=[obs1, obs2, obs3]):
+        t_6m = _compute_trend(None, "p1", "HbA1c", period="6m")
+        assert [dp.date for dp in t_6m.data_points] == [date(2025, 4, 15), date(2025, 7, 10)]
+        assert t_6m.first_value == 7.0
+        assert t_6m.latest_value == 6.4
+
+        t_3m = _compute_trend(None, "p1", "HbA1c", period="3m")
+        assert [dp.date for dp in t_3m.data_points] == [date(2025, 4, 15), date(2025, 7, 10)]
+
+        t_1y = _compute_trend(None, "p1", "HbA1c", period="1y")
+        assert len(t_1y.data_points) == 3
+
+        t_all = _compute_trend(None, "p1", "HbA1c", period="all")
+        assert len(t_all.data_points) == 3

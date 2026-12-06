@@ -3,7 +3,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import Optional
-from datetime import date, timedelta
 from app.database.session import get_db
 from app.database.repositories import PatientRepository, ObservationRepository
 from app.schemas.observations import TrendResponse, AvailableTestsResponse
@@ -42,19 +41,7 @@ def get_trend(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    # Compute time cutoff if a bounded period is requested
-    start_date = None
-    if period and period != "all":
-        today = date.today()
-        period_map = {
-            "3m": timedelta(days=90),
-            "6m": timedelta(days=180),
-            "1y": timedelta(days=365),
-            "3y": timedelta(days=1095),
-        }
-        start_date = today - period_map.get(period, timedelta(days=365))
-
-    trend = _compute_trend(db, patient_id, test_name, start_date=start_date)
+    trend = _compute_trend(db, patient_id, test_name, period=period)
     if not trend:
         raise HTTPException(status_code=404, detail="No trend data available for this test")
 
