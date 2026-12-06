@@ -44,6 +44,7 @@ from app.api.dashboard import router as dashboard_router
 from app.api.trends import router as trends_router
 from app.api.chat import router as chat_router
 from app.api.guidance import router as guidance_router
+from app.api.care import router as care_router
 
 app.include_router(auth_router)
 app.include_router(reports_router)
@@ -53,6 +54,7 @@ app.include_router(dashboard_router)
 app.include_router(trends_router)
 app.include_router(chat_router)
 app.include_router(guidance_router)
+app.include_router(care_router)
 
 # Serve uploaded files (for PDF viewing in frontend)
 settings.ensure_directories()
