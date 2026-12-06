@@ -157,8 +157,39 @@ def test_parse_overpass_elements_dedup_and_sorting():
     assert hospitals_only[0].facility_type == "hospital"
 
 
+def test_search_nearby_osm_uses_nominatim_fallback_when_overpass_fails():
+    mock_nominatim_response = SimpleNamespace(
+        raise_for_status=lambda: None,
+        json=lambda: [
+            {
+                "osm_type": "node",
+                "osm_id": 999,
+                "name": "St. Martha Hospital",
+                "display_name": "St. Martha Hospital, Nrupathunga Road, Bengaluru, India",
+                "type": "hospital",
+                "lat": "12.9730",
+                "lon": "77.5900",
+                "extratags": {"emergency": "yes", "phone": "+91-80-22275081"},
+            }
+        ],
+    )
+
+    with patch("app.guidance.care_finder.httpx.post", side_effect=RuntimeError("overpass down")), \
+         patch("app.guidance.care_finder.httpx.get", return_value=mock_nominatim_response), \
+         patch("app.guidance.care_finder.time.sleep", return_value=None):
+        facilities, status = search_nearby_osm(12.9716, 77.5946, 10.0, ["Cardiologist"])
+        assert status == "ok"
+        assert len(facilities) == 1
+        assert facilities[0].name == "St. Martha Hospital"
+        assert facilities[0].facility_type == "hospital"
+        assert facilities[0].is_emergency is True
+
+
 def test_search_nearby_osm_fallback_on_network_error():
-    with patch("app.guidance.care_finder.httpx.post", side_effect=RuntimeError("network down")):
+    with patch("app.guidance.care_finder.httpx.post", side_effect=RuntimeError("network down")), \
+         patch("app.guidance.care_finder.httpx.get", side_effect=RuntimeError("network down")), \
+         patch("app.guidance.care_finder.time.sleep", return_value=None):
         facilities, status = search_nearby_osm(12.97, 77.59, 10.0, ["Cardiologist"])
         assert facilities == []
         assert status == "fallback"
+

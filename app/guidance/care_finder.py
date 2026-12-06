@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 
@@ -35,8 +36,8 @@ OSM_USER_AGENT = "HealthTrackAI/1.0 (medical-report-care-navigation)"
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
 OVERPASS_MIRRORS = [
+    "https://overpass.private.coffee/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
 ]
 
 # Deterministic mapping from canonical test names to primary specialty & search keywords
@@ -510,6 +511,27 @@ def _classify_osm_facility_type(tags: Dict[str, str]) -> str:
     return "clinic"
 
 
+def _sort_facilities(facilities: List[NearbyFacility], recommended_terms: List[str]) -> List[NearbyFacility]:
+    """Sort facilities by specialty relevance, emergency capability, and distance."""
+    lower_terms = [t.lower() for t in recommended_terms]
+
+    def _sort_key(fac: NearbyFacility):
+        spec_blob = " ".join(fac.specialties + [fac.name]).lower()
+        matches_specialty = any(term in spec_blob for term in lower_terms)
+        has_contact = bool(fac.phone or fac.address)
+        type_rank = 0 if fac.facility_type == "hospital" else (1 if fac.facility_type == "doctor" else 2)
+        return (
+            0 if matches_specialty else 1,
+            0 if fac.is_emergency else 1,
+            type_rank,
+            0 if has_contact else 1,
+            fac.distance_km,
+        )
+
+    facilities.sort(key=_sort_key)
+    return facilities[:30]
+
+
 def _parse_overpass_elements(
     elements: List[Dict[str, Any]],
     user_lat: float,
@@ -520,7 +542,6 @@ def _parse_overpass_elements(
     """Convert raw Overpass JSON elements into deduplicated, sorted NearbyFacility models."""
     facilities: List[NearbyFacility] = []
     seen_keys = set()
-    lower_terms = [t.lower() for t in recommended_terms]
 
     for elem in elements:
         tags = elem.get("tags") or {}
@@ -572,21 +593,101 @@ def _parse_overpass_elements(
             )
         )
 
-    def _sort_key(fac: NearbyFacility):
-        spec_blob = " ".join(fac.specialties + [fac.name]).lower()
-        matches_specialty = any(term in spec_blob for term in lower_terms)
-        has_contact = bool(fac.phone or fac.address)
-        type_rank = 0 if fac.facility_type == "hospital" else (1 if fac.facility_type == "doctor" else 2)
-        return (
-            0 if matches_specialty else 1,
-            0 if fac.is_emergency else 1,
-            type_rank,
-            0 if has_contact else 1,
-            fac.distance_km,
-        )
+    return _sort_facilities(facilities, recommended_terms)
 
-    facilities.sort(key=_sort_key)
-    return facilities[:30]
+
+def _search_nominatim_poi_fallback(
+    lat: float,
+    lng: float,
+    radius_km: float,
+    recommended_terms: List[str],
+    facility_filter: str = "all",
+) -> Tuple[List[NearbyFacility], str]:
+    """Bounded Nominatim amenity search fallback when Overpass mirrors are overloaded."""
+    dlat = radius_km / 111.0
+    cos_lat = max(abs(math.cos(math.radians(lat))), 0.15)
+    dlng = radius_km / (111.0 * cos_lat)
+    viewbox = f"{lng - dlng:.5f},{lat + dlat:.5f},{lng + dlng:.5f},{lat - dlat:.5f}"
+
+    headers = {"User-Agent": OSM_USER_AGENT}
+    queries = (
+        [("[hospital]", "hospital")]
+        if facility_filter == "hospital"
+        else [("[clinic]", "clinic"), ("[doctors]", "doctor")]
+        if facility_filter in ("clinic", "doctor")
+        else [("[hospital]", "hospital"), ("[clinic]", "clinic")]
+    )
+
+    facilities: List[NearbyFacility] = []
+    seen_keys = set()
+    any_success = False
+
+    for idx, (q_term, default_type) in enumerate(queries):
+        if idx > 0:
+            time.sleep(1.0)  # Nominatim 1 req/sec policy
+        try:
+            params = {
+                "q": q_term,
+                "format": "jsonv2",
+                "viewbox": viewbox,
+                "bounded": 1,
+                "limit": 20,
+                "addressdetails": 1,
+                "extratags": 1,
+            }
+            res = httpx.get(NOMINATIM_SEARCH_URL, params=params, headers=headers, timeout=10.0)
+            res.raise_for_status()
+            any_success = True
+            for item in res.json():
+                lat_f = float(item["lat"])
+                lng_f = float(item["lon"])
+                dist_km = haversine_km(lat, lng, lat_f, lng_f)
+                if dist_km > radius_km * 1.25:
+                    continue
+
+                raw_name = (item.get("name") or "").strip()
+                display = item.get("display_name") or ""
+                name = raw_name or display.split(",")[0].strip()
+                if not name:
+                    continue
+
+                dedup_key = (re.sub(r"[^a-z0-9]", "", name.lower()), round(lat_f, 3), round(lng_f, 3))
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+
+                extratags = item.get("extratags") or {}
+                item_type = (item.get("type") or default_type).lower()
+                ftype = "hospital" if item_type == "hospital" else ("doctor" if item_type == "doctors" else "clinic")
+                raw_specs = extratags.get("healthcare:speciality") or ""
+                specialties = [s.replace("_", " ").strip().title() for s in re.split(r"[;,]", raw_specs) if s.strip()]
+                addr_parts = [p.strip() for p in display.split(",")[1:4] if p.strip()]
+                address = ", ".join(addr_parts) if addr_parts else None
+
+                facilities.append(
+                    NearbyFacility(
+                        id=f"nom_{item.get('osm_type', 'node')}_{item.get('osm_id', idx)}",
+                        name=name,
+                        facility_type=ftype,
+                        specialties=specialties[:5],
+                        distance_km=dist_km,
+                        address=address,
+                        phone=extratags.get("phone") or extratags.get("contact:phone"),
+                        website=extratags.get("website") or extratags.get("contact:website"),
+                        opening_hours=extratags.get("opening_hours"),
+                        is_emergency=(extratags.get("emergency") or "").lower() in ("yes", "true"),
+                        lat=lat_f,
+                        lng=lng_f,
+                        directions_url=build_google_maps_directions_url(lat_f, lng_f, name),
+                        reviews_search_url=build_google_maps_search_url(f"{name} {address or ''}".strip(), lat_f, lng_f),
+                    )
+                )
+        except Exception as e:
+            logger.warning(f"Nominatim POI fallback query {q_term} failed: {e}")
+
+    if any_success:
+        return _sort_facilities(facilities, recommended_terms), "ok"
+    return [], "fallback"
 
 
 def search_nearby_osm(
@@ -596,19 +697,18 @@ def search_nearby_osm(
     recommended_terms: List[str],
     facility_filter: str = "all",
 ) -> Tuple[List[NearbyFacility], str]:
-    """Query OpenStreetMap Overpass mirrors for hospitals, clinics, and doctors."""
+    """Query OpenStreetMap Overpass mirrors, falling back to Nominatim bounded search."""
     radius_m = int(min(max(radius_km, 1.0), 50.0) * 1000)
-    query = f"""[out:json][timeout:12];
+    query = f"""[out:json][timeout:18];
 (
-  nwr["amenity"~"^(hospital|clinic|doctors)$"](around:{radius_m},{lat},{lng});
-  nwr["healthcare"~"^(hospital|clinic|doctor|centre)$"](around:{radius_m},{lat},{lng});
+  nw["amenity"~"^(hospital|clinic|doctors)$"](around:{radius_m},{lat},{lng});
 );
 out center 80;"""
 
     headers = {"User-Agent": OSM_USER_AGENT}
     for mirror in OVERPASS_MIRRORS:
         try:
-            res = httpx.post(mirror, data={"data": query}, headers=headers, timeout=14.0)
+            res = httpx.post(mirror, data={"data": query}, headers=headers, timeout=20.0)
             res.raise_for_status()
             elements = res.json().get("elements", [])
             parsed = _parse_overpass_elements(elements, lat, lng, recommended_terms, facility_filter)
@@ -616,7 +716,7 @@ out center 80;"""
         except Exception as e:
             logger.warning(f"Overpass mirror {mirror} failed: {e}")
 
-    return [], "fallback"
+    return _search_nominatim_poi_fallback(lat, lng, radius_km, recommended_terms, facility_filter)
 
 
 def find_nearby_care(
@@ -673,3 +773,4 @@ def find_nearby_care(
         osm_status=osm_status,
         source_note=note,
     )
+
