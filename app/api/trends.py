@@ -42,11 +42,8 @@ def get_trend(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    trend = _compute_trend(db, patient_id, test_name)
-    if not trend or not trend.data_points:
-        raise HTTPException(status_code=404, detail="No trend data available for this test")
-
-    # Apply time filter if specified
+    # Compute time cutoff if a bounded period is requested
+    start_date = None
     if period and period != "all":
         today = date.today()
         period_map = {
@@ -55,7 +52,10 @@ def get_trend(
             "1y": timedelta(days=365),
             "3y": timedelta(days=1095),
         }
-        cutoff = today - period_map.get(period, timedelta(days=365))
-        trend.data_points = [dp for dp in trend.data_points if dp.date >= cutoff]
+        start_date = today - period_map.get(period, timedelta(days=365))
+
+    trend = _compute_trend(db, patient_id, test_name, start_date=start_date)
+    if not trend:
+        raise HTTPException(status_code=404, detail="No trend data available for this test")
 
     return trend

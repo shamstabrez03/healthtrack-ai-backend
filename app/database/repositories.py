@@ -277,31 +277,33 @@ class ObservationRepository:
             query = query.filter(Observation.report_date >= start_date)
         if end_date:
             query = query.filter(Observation.report_date <= end_date)
-        return query.order_by(Observation.report_date).all()
+        return query.order_by(Observation.report_date, Observation.created_at).all()
 
     @staticmethod
     def get_available_tests(db: Session, patient_id: str) -> List[dict]:
-        """Get list of canonical test names with latest values for a patient."""
+        """Get list of canonical test names with observation counts for a patient."""
         results = db.query(
             Observation.canonical_test_name,
-            Observation.test_name,
-            Observation.unit,
+            func.max(Observation.test_name).label("display_name"),
+            func.max(Observation.unit).label("unit"),
             func.count(Observation.id).label("count"),
         ).filter(
             Observation.patient_id == patient_id,
             Observation.canonical_test_name.isnot(None),
             Observation.value_numeric.isnot(None),
+            Observation.report_date.isnot(None),
         ).group_by(
             Observation.canonical_test_name,
-            Observation.test_name,
-            Observation.unit,
+        ).order_by(
+            desc(func.count(Observation.id)),
+            Observation.canonical_test_name,
         ).all()
 
         tests = []
         for r in results:
             tests.append({
-                "canonical_name": r.canonical_test_name,
-                "display_name": r.test_name,
+                "canonical_name": r.canonical_name if hasattr(r, "canonical_name") else r.canonical_test_name,
+                "display_name": r.display_name,
                 "unit": r.unit,
                 "data_point_count": r.count,
             })

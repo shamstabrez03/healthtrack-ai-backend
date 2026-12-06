@@ -67,6 +67,8 @@ class TrendResponse(BaseModel):
     percentage_change: Optional[float] = None
     direction: Optional[str] = None  # increasing, decreasing, stable
     latest_status: Optional[str] = None
+    total_data_points: Optional[int] = None
+    latest_available_date: Optional[date] = None
 
 
 class AvailableTestsResponse(BaseModel):

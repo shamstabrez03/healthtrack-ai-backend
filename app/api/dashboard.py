@@ -1,5 +1,7 @@
 """Dashboard API route — aggregated health overview."""
 
+from datetime import date
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database.session import get_db
@@ -86,37 +88,56 @@ def _get_key_trend_tests(db: Session, patient_id: str):
     return result
 
 
-def _compute_trend(db: Session, patient_id: str, canonical_test_name: str) -> TrendResponse:
+def _compute_trend(
+    db: Session,
+    patient_id: str,
+    canonical_test_name: str,
+    start_date: Optional[date] = None,
+) -> Optional[TrendResponse]:
     """Compute trend data for a specific test — all calculations in Python."""
     observations = ObservationRepository.get_trend_data(db, patient_id, canonical_test_name)
 
     if not observations:
         return None
 
-    data_points = []
+    all_pairs = []
     for obs in observations:
         if obs.report_date and obs.value_numeric is not None:
-            data_points.append(TrendPoint(
-                date=obs.report_date,
-                value=obs.value_numeric,
-                unit=obs.unit,
-                status=obs.status or "unknown",
-                report_id=obs.report_id,
-                report_type=None,
+            all_pairs.append((
+                TrendPoint(
+                    date=obs.report_date,
+                    value=obs.value_numeric,
+                    unit=obs.unit,
+                    status=obs.status or "unknown",
+                    report_id=obs.report_id,
+                    report_type=None,
+                ),
+                obs,
             ))
 
-    if not data_points:
+    if not all_pairs:
         return None
+
+    total_data_points = len(all_pairs)
+    latest_available_date = all_pairs[-1][0].date
+
+    filtered_pairs = (
+        [(dp, obs) for dp, obs in all_pairs if dp.date >= start_date]
+        if start_date
+        else all_pairs
+    )
+    data_points = [dp for dp, _ in filtered_pairs]
+    filtered_obs = [obs for _, obs in filtered_pairs]
 
     values = [dp.value for dp in data_points]
     first_value = values[0] if values else None
     latest_value = values[-1] if values else None
     previous_value = values[-2] if len(values) >= 2 else None
 
-    # Calculate changes in Python (not LLM)
+    # Calculate changes in Python (not LLM) strictly for the active window
     absolute_change = None
     percentage_change = None
-    direction = "stable"
+    direction = "stable" if len(values) == 1 else None
 
     if previous_value is not None and latest_value is not None:
         absolute_change = round(latest_value - previous_value, 4)
@@ -126,18 +147,18 @@ def _compute_trend(db: Session, patient_id: str, canonical_test_name: str) -> Tr
             direction = "increasing"
         elif absolute_change < 0:
             direction = "decreasing"
+        else:
+            direction = "stable"
 
-    ref_low = observations[-1].reference_low if observations else None
-    ref_high = observations[-1].reference_high if observations else None
-    ref_text = observations[-1].reference_text if observations else None
+    latest_ref_obs = filtered_obs[-1] if filtered_obs else observations[-1]
 
     return TrendResponse(
         test_name=observations[-1].test_name,
         canonical_test_name=canonical_test_name,
-        unit=observations[-1].unit,
-        reference_low=ref_low,
-        reference_high=ref_high,
-        reference_text=ref_text,
+        unit=latest_ref_obs.unit,
+        reference_low=latest_ref_obs.reference_low,
+        reference_high=latest_ref_obs.reference_high,
+        reference_text=latest_ref_obs.reference_text,
         data_points=data_points,
         first_value=first_value,
         latest_value=latest_value,
@@ -148,5 +169,7 @@ def _compute_trend(db: Session, patient_id: str, canonical_test_name: str) -> Tr
         absolute_change=absolute_change,
         percentage_change=percentage_change,
         direction=direction,
-        latest_status=observations[-1].status if observations else None,
+        latest_status=filtered_obs[-1].status if filtered_obs else None,
+        total_data_points=total_data_points,
+        latest_available_date=latest_available_date,
     )

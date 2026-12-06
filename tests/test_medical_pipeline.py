@@ -80,3 +80,83 @@ def test_sample_pdf_text_extraction():
     assert len(full_text) > 100
     # The sample contains diagnostic laboratory data
     assert any(term in full_text.upper() for term in ["REPORT", "TEST", "LIVER", "LIPID", "CHOLESTEROL", "BILIRUBIN", "RESULT"])
+
+
+def test_compute_trend_period_filtering_recalculates_stats():
+    """Verify _compute_trend filters points by start_date and recalculates KPIs accurately."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from app.api.dashboard import _compute_trend
+
+    today = date.today()
+    obs_old = SimpleNamespace(
+        test_name="LDL Cholesterol",
+        report_date=today - timedelta(days=250),  # ~8 months ago (in 1Y, outside 6M & 3M)
+        value_numeric=150.0,
+        unit="mg/dL",
+        status="attention",
+        report_id="r1",
+        reference_low=0.0,
+        reference_high=100.0,
+        reference_text="<100",
+    )
+    obs_mid = SimpleNamespace(
+        test_name="LDL Cholesterol",
+        report_date=today - timedelta(days=120),  # ~4 months ago (in 6M & 1Y, outside 3M)
+        value_numeric=130.0,
+        unit="mg/dL",
+        status="attention",
+        report_id="r2",
+        reference_low=0.0,
+        reference_high=100.0,
+        reference_text="<100",
+    )
+    obs_recent = SimpleNamespace(
+        test_name="LDL Cholesterol",
+        report_date=today - timedelta(days=30),  # ~1 month ago (in 3M, 6M, 1Y)
+        value_numeric=110.0,
+        unit="mg/dL",
+        status="attention",
+        report_id="r3",
+        reference_low=0.0,
+        reference_high=100.0,
+        reference_text="<100",
+    )
+
+    with patch("app.api.dashboard.ObservationRepository.get_trend_data", return_value=[obs_old, obs_mid, obs_recent]):
+        # ALL
+        t_all = _compute_trend(None, "p1", "LDL Cholesterol", start_date=None)
+        assert len(t_all.data_points) == 3
+        assert t_all.first_value == 150.0
+        assert t_all.latest_value == 110.0
+        assert t_all.min_value == 110.0
+        assert t_all.max_value == 150.0
+        assert t_all.total_data_points == 3
+
+        # 6M (last 180 days) -> should include obs_mid & obs_recent, recalculating first_value=130.0
+        t_6m = _compute_trend(None, "p1", "LDL Cholesterol", start_date=today - timedelta(days=180))
+        assert len(t_6m.data_points) == 2
+        assert t_6m.first_value == 130.0
+        assert t_6m.latest_value == 110.0
+        assert t_6m.max_value == 130.0
+        assert t_6m.absolute_change == -20.0
+        assert t_6m.total_data_points == 3
+
+        # 3M (last 90 days) -> 1 point -> no delta, min==max==avg==110
+        t_3m = _compute_trend(None, "p1", "LDL Cholesterol", start_date=today - timedelta(days=90))
+        assert len(t_3m.data_points) == 1
+        assert t_3m.first_value == 110.0
+        assert t_3m.latest_value == 110.0
+        assert t_3m.absolute_change is None
+        assert t_3m.min_value == 110.0
+        assert t_3m.total_data_points == 3
+
+        # Empty window (last 10 days) -> 0 points, cleared KPIs, keeps total_data_points=3
+        t_empty = _compute_trend(None, "p1", "LDL Cholesterol", start_date=today - timedelta(days=10))
+        assert len(t_empty.data_points) == 0
+        assert t_empty.first_value is None
+        assert t_empty.latest_value is None
+        assert t_empty.min_value is None
+        assert t_empty.total_data_points == 3
+        assert t_empty.latest_available_date == obs_recent.report_date
