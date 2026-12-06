@@ -221,7 +221,7 @@ class ObservationRepository:
         latest_report = db.query(Report).filter(
             Report.patient_id == patient_id,
             Report.status.in_([ReportStatus.COMPLETED.value, ReportStatus.REQUIRES_REVIEW.value])
-        ).order_by(desc(Report.report_date), desc(Report.upload_timestamp)).first()
+        ).order_by(desc(Report.report_date).nullslast(), desc(Report.upload_timestamp)).first()
 
         if not latest_report:
             return []
@@ -242,7 +242,7 @@ class ObservationRepository:
         latest_report = db.query(Report).filter(
             Report.patient_id == patient_id,
             Report.status.in_([ReportStatus.COMPLETED.value, ReportStatus.REQUIRES_REVIEW.value])
-        ).order_by(desc(Report.report_date), desc(Report.upload_timestamp)).first()
+        ).order_by(desc(Report.report_date).nullslast(), desc(Report.upload_timestamp)).first()
 
         if not latest_report:
             return 0
@@ -277,7 +277,7 @@ class ObservationRepository:
             query = query.filter(Observation.report_date >= start_date)
         if end_date:
             query = query.filter(Observation.report_date <= end_date)
-        return query.order_by(Observation.report_date, Observation.created_at).all()
+        return query.order_by(Observation.report_date, Observation.id).all()
 
     @staticmethod
     def get_available_tests(db: Session, patient_id: str) -> List[dict]:

@@ -160,3 +160,74 @@ def test_compute_trend_period_filtering_recalculates_stats():
         assert t_empty.min_value is None
         assert t_empty.total_data_points == 3
         assert t_empty.latest_available_date == obs_recent.report_date
+
+
+def test_dashboard_and_trends_orm_queries():
+    """Verify real SQLAlchemy queries for dashboard, latest reports (requires_review), and trends."""
+    from datetime import timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database.models import User, Patient, Report, Observation, ReportStatus
+    from app.database.session import Base
+    from app.database.repositories import ReportRepository, ObservationRepository
+    from app.api.dashboard import get_dashboard
+    from app.api.trends import get_trend, get_available_tests
+    from app.guidance.health_advisor import analyze_report_guidance
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[User.__table__, Patient.__table__, Report.__table__, Observation.__table__],
+    )
+    SessionLocal = sessionmaker(bind=engine)
+    db = SessionLocal()
+    try:
+        user = User(id="u1", email="test@example.com", hashed_password="x", name="Test User")
+        patient = Patient(id="p1", user_id="u1", name="Test User", relationship_type="self")
+        today = date.today()
+        report = Report(
+            id="r1",
+            patient_id="p1",
+            file_path="/tmp/test.pdf",
+            original_filename="test.pdf",
+            report_type="blood_test",
+            report_date=today - timedelta(days=30),
+            status=ReportStatus.REQUIRES_REVIEW.value,
+        )
+        obs = Observation(
+            id="o1",
+            report_id="r1",
+            patient_id="p1",
+            test_name="LDL Cholesterol",
+            canonical_test_name="LDL Cholesterol",
+            value_text="142",
+            value_numeric=142.0,
+            unit="mg/dL",
+            reference_high=100.0,
+            status="significant",
+            report_date=today - timedelta(days=30),
+        )
+        db.add_all([user, patient, report, obs])
+        db.commit()
+
+        latest = ReportRepository.get_latest_reports(db, "p1")
+        assert len(latest) == 1
+        assert latest[0].id == "r1"
+
+        dash = get_dashboard(patient_id="p1", current_user=user, db=db)
+        assert dash.report_count == 1
+        assert len(dash.latest_reports) == 1
+        assert len(dash.key_trends) == 1
+
+        avail = get_available_tests(patient_id="p1", current_user=user, db=db)
+        assert len(avail.tests) == 1
+        assert avail.tests[0]["canonical_name"] == "LDL Cholesterol"
+
+        trend_3m = get_trend(test_name="LDL Cholesterol", patient_id="p1", period="3m", current_user=user, db=db)
+        assert len(trend_3m.data_points) == 1
+
+        guidance = analyze_report_guidance(db=db, patient_id="p1", user_id="u1")
+        assert guidance.report_id == "r1"
+        assert "Upload your diagnostic reports" not in guidance.dos[0]
+    finally:
+        db.close()
