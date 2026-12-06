@@ -15,6 +15,7 @@ from app.database.models import Observation, Report, ObservationStatus
 from app.database.repositories import ObservationRepository, ReportRepository, UserRepository
 from app.schemas.guidance import HealthGuidance, UrgentAlert, UrgentAlertItem
 from app.api.auth import decrypt_api_key
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -134,15 +135,17 @@ def analyze_report_guidance(
             recommendation="Please share this report with your physician or healthcare specialist promptly for an in-person medical evaluation. Do not start, discontinue, or adjust any medications without a doctor's direction.",
         )
 
-    # 4. Try Gemini-enhanced guidance if user has configured API key
+    # 4. Try Gemini-enhanced guidance if user or server has configured API key
     user = UserRepository.get_by_id(db, user_id)
     api_key = decrypt_api_key(user.gemini_api_key_encrypted) if user and user.gemini_api_key_encrypted else None
+    if not api_key and settings.GEMINI_API_KEY:
+        api_key = settings.GEMINI_API_KEY
 
     if api_key:
         try:
             ai_guidance = _generate_ai_guidance(
                 api_key=api_key,
-                model_name=user.gemini_model or "gemini-2.5-flash",
+                model_name=(user.gemini_model if user else None) or settings.GEMINI_MODEL,
                 report=report,
                 observations=observations,
                 attention_tests=attention_tests,

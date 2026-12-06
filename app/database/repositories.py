@@ -129,7 +129,7 @@ class ReportRepository:
         query = db.query(Report).filter(Report.patient_id == patient_id)
         if report_type:
             query = query.filter(Report.report_type == report_type)
-        return query.order_by(desc(Report.report_date), desc(Report.upload_timestamp)).offset(skip).limit(limit).all()
+        return query.order_by(desc(Report.report_date).nullslast(), desc(Report.upload_timestamp)).offset(skip).limit(limit).all()
 
     @staticmethod
     def get_count_for_patient(db: Session, patient_id: str) -> int:
@@ -150,7 +150,7 @@ class ReportRepository:
             report.status = status
             if message:
                 report.processing_message = message
-            if status == ReportStatus.COMPLETED.value:
+            if status in (ReportStatus.COMPLETED.value, ReportStatus.REQUIRES_REVIEW.value):
                 report.processed_at = datetime.utcnow()
             db.commit()
             db.refresh(report)
@@ -191,8 +191,8 @@ class ReportRepository:
     def get_latest_reports(db: Session, patient_id: str, limit: int = 5) -> List[Report]:
         return db.query(Report).filter(
             Report.patient_id == patient_id,
-            Report.status == ReportStatus.COMPLETED.value
-        ).order_by(desc(Report.report_date), desc(Report.upload_timestamp)).limit(limit).all()
+            Report.status.in_([ReportStatus.COMPLETED.value, ReportStatus.REQUIRES_REVIEW.value]),
+        ).order_by(desc(Report.report_date).nullslast(), desc(Report.upload_timestamp)).limit(limit).all()
 
 
 class ObservationRepository:

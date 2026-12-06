@@ -69,3 +69,4 @@ class NearbyCareResponse(BaseModel):
         "Nearby clinics, doctors, and hospitals are retrieved live from OpenStreetMap. "
         "Use 'Check Reviews' on each card or specialty button to view public Google Maps ratings."
     )
+

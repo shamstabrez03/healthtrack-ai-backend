@@ -65,3 +65,4 @@ def search_nearby_care(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Unable to query location directory: {str(e)}")
+
