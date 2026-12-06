@@ -78,3 +78,15 @@ def root():
 @app.get("/api/health")
 def health_check():
     return {"status": "healthy", "app": "HealthTrack AI"}
+
+
+@app.get("/check-ip")
+def check_ip():
+    """Return outbound IP and geolocation info for the backend server."""
+    import httpx
+    try:
+        response = httpx.get("https://ipinfo.io/json", timeout=10.0)
+        response.raise_for_status()
+        return response.json()
+    except Exception as e:
+        return {"error": str(e)}
