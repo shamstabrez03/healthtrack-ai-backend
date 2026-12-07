@@ -67,6 +67,13 @@ def test_status_determination():
     }
     assert determine_status(obs_qual_pos) == "attention"
 
+    # Qualitative Non-Reactive & Not Detected (must be normal, never false positive)
+    assert determine_status({"value_text": "Non-Reactive", "value_type": "qualitative"}) == "normal"
+    assert determine_status({"value_text": "Non Reactive: antigen not detected", "value_type": "qualitative"}) == "normal"
+    assert determine_status({"value_text": "Not Detected", "value_type": "text"}) == "normal"
+    assert determine_status({"value_text": "Reactive", "value_type": "qualitative"}) == "attention"
+    assert determine_status({"value_text": "Pale Yellow", "reference_text": "Pale Yellow", "value_type": "text"}) == "normal"
+
 
 def test_sample_pdf_text_extraction():
     """Verify PyMuPDF extracts text correctly from the sample Blood Test Report.pdf."""

@@ -193,3 +193,50 @@ def test_search_nearby_osm_fallback_on_network_error():
         assert facilities == []
         assert status == "fallback"
 
+
+def test_non_reactive_viral_markers_do_not_trigger_urgent_hospital():
+    """Verify Non-Reactive HBsAg/HCV never trigger urgent Emergency Hospital alerts."""
+    from app.guidance.health_advisor import assess_observation_urgency
+
+    report = _mock_report()
+    observations = [
+        _mock_obs(
+            "Hepatitis B Surface Antigen (HBsAg), rapid screening",
+            "HBsAg",
+            None,
+            ObservationStatus.NORMAL.value,
+            val_type="qualitative",
+            val_text="Non-Reactive",
+        ),
+        _mock_obs(
+            "Hepatitis C Virus (HCV), rapid screening",
+            "HCV",
+            None,
+            ObservationStatus.NORMAL.value,
+            val_type="qualitative",
+            val_text="Non-Reactive",
+        ),
+        _mock_obs("LDL Cholesterol", "LDL Cholesterol", 104.4, ObservationStatus.ATTENTION.value, None, 100.0),
+    ]
+
+    for obs in observations:
+        assert assess_observation_urgency(obs) is None
+
+    triage = _build_deterministic_triage(report, observations)
+    assert triage.urgency_level == "routine"
+    specialties = [s.specialty for s in triage.recommended_specialties]
+    assert "Emergency / Multi-Specialty Hospital" not in specialties
+    assert "Cardiologist" in specialties
+
+    # Now confirm a truly Reactive HBsAg DOES trigger urgent evaluation
+    reactive_hbsag = _mock_obs(
+        "Hepatitis B Surface Antigen (HBsAg)",
+        "HBsAg",
+        None,
+        ObservationStatus.ATTENTION.value,
+        val_type="qualitative",
+        val_text="Reactive",
+    )
+    assert assess_observation_urgency(reactive_hbsag) is not None
+
+

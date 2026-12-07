@@ -96,6 +96,32 @@ def validate_observations(observations: List[Dict[str, Any]]) -> List[Dict[str, 
     return [validate_observation(obs) for obs in observations]
 
 
+_NEGATIVE_QUALITATIVE_RE = re.compile(
+    r"\b(?:non[\s-]*reactive|not[\s-]*(?:detected|present|reactive|positive)|"
+    r"negative|absent|normal|nil|none|unremarkable)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_QUALITATIVE_RE = re.compile(
+    r"\b(?:positive|reactive|detected|present|abnormal|trace)\b|\+{1,4}",
+    re.IGNORECASE,
+)
+
+
+def classify_qualitative_result(value_text: Optional[str]) -> str:
+    """
+    Classify a qualitative lab result as 'negative', 'positive', or 'unknown'.
+    Always checks negated phrases (e.g. 'Non-Reactive', 'Not Detected') before positive keywords.
+    """
+    if not value_text:
+        return "unknown"
+    cleaned = re.sub(r"\s+", " ", value_text.strip())
+    if _NEGATIVE_QUALITATIVE_RE.search(cleaned):
+        return "negative"
+    if _POSITIVE_QUALITATIVE_RE.search(cleaned):
+        return "positive"
+    return "unknown"
+
+
 def determine_status(obs: Dict[str, Any]) -> str:
     """
     Determine the observation status based on reference ranges.
@@ -105,16 +131,17 @@ def determine_status(obs: Dict[str, Any]) -> str:
     ref_low = obs.get("reference_low")
     ref_high = obs.get("reference_high")
     value_text = (obs.get("value_text") or "").strip().lower()
+    ref_text = (obs.get("reference_text") or "").strip().lower()
 
-    # Handle qualitative results
-    if obs.get("value_type") == "qualitative":
-        positive_terms = {"positive", "reactive", "detected", "present", "abnormal"}
-        negative_terms = {"negative", "non-reactive", "non reactive", "not detected", "absent", "normal", "nil"}
-
-        if any(term in value_text for term in negative_terms):
+    # Handle qualitative or text-only results
+    if obs.get("value_type") == "qualitative" or (value is None and value_text):
+        qual_class = classify_qualitative_result(value_text)
+        if qual_class == "negative":
             return "normal"
-        if any(term in value_text for term in positive_terms):
+        if qual_class == "positive":
             return "attention"
+        if ref_text and value_text == ref_text:
+            return "normal"
         return "unknown"
 
     # Handle numeric results

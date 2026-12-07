@@ -16,6 +16,7 @@ from app.database.repositories import ObservationRepository, ReportRepository, U
 from app.schemas.guidance import HealthGuidance, UrgentAlert, UrgentAlertItem
 from app.api.auth import decrypt_api_key
 from app.config import settings
+from app.extraction.validator import classify_qualitative_result
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,45 @@ CRITICAL_THRESHOLDS = {
     "TSH": {"absolute_high": 15.0, "absolute_low": 0.05, "reason": "Substantial thyroid axis dysfunction."},
     "Uric Acid": {"absolute_high": 10.0, "reason": "Markedly elevated uric acid predisposing to acute gout flare or renal calculi."},
 }
+
+
+HIGH_RISK_QUALITATIVE_TESTS = {
+    "hbsag", "hepatitis b", "hcv", "hepatitis c", "hiv",
+    "vdrl", "syphilis", "troponin", "d-dimer", "malaria", "dengue",
+}
+
+
+def assess_observation_urgency(obs: Observation) -> Optional[str]:
+    """
+    Return an urgent clinical reason string if an observation crosses critical thresholds
+    or is a confirmed positive high-risk qualitative screen; otherwise return None.
+    """
+    if obs.status == ObservationStatus.POTENTIALLY_URGENT.value:
+        return f"Observation {obs.test_name} marked as needing prompt medical attention."
+
+    test_canonical = obs.canonical_test_name or obs.test_name
+    val_num = obs.value_numeric
+    val_text = (obs.value_text or "").strip()
+    ref_high = obs.reference_high
+
+    if (obs.value_type in ("qualitative", "text") or val_num is None) and val_text:
+        if obs.status not in (ObservationStatus.NORMAL.value, ObservationStatus.WITHIN_RANGE.value):
+            if classify_qualitative_result(val_text) == "positive":
+                name_blob = f"{obs.test_name} {test_canonical}".lower()
+                if any(marker in name_blob for marker in HIGH_RISK_QUALITATIVE_TESTS):
+                    return f"Reactive or positive result detected on {obs.test_name}, requiring prompt physician consultation."
+
+    if val_num is not None:
+        rule = CRITICAL_THRESHOLDS.get(test_canonical)
+        if rule:
+            if "high_multiplier" in rule and ref_high and val_num >= (ref_high * rule["high_multiplier"]):
+                return rule["reason"]
+            if "absolute_high" in rule and val_num >= rule["absolute_high"]:
+                return rule["reason"]
+            if "absolute_low" in rule and val_num <= rule["absolute_low"]:
+                return rule["reason"]
+
+    return None
 
 
 def analyze_report_guidance(
@@ -78,36 +118,8 @@ def analyze_report_guidance(
         ref_high = obs.reference_high
         ref_text = obs.reference_text or (f"{ref_low} - {ref_high}" if ref_low is not None and ref_high is not None else None)
 
-        is_urgent = False
-        urgency_reason = ""
-
-        # Check qualitative alerts (e.g. positive viral markers)
-        if obs.value_type == "qualitative":
-            pos_triggers = ["positive", "reactive", "detected"]
-            if any(t in val_text.lower() for t in pos_triggers):
-                is_urgent = True
-                urgency_reason = f"Reactive or positive result detected on {obs.test_name}, requiring physician consultation."
-
-        # Check deterministic critical thresholds
-        if val_num is not None:
-            rule = CRITICAL_THRESHOLDS.get(test_canonical)
-            if rule:
-                if "high_multiplier" in rule and ref_high and val_num >= (ref_high * rule["high_multiplier"]):
-                    is_urgent = True
-                    urgency_reason = rule["reason"]
-                elif "absolute_high" in rule and val_num >= rule["absolute_high"]:
-                    is_urgent = True
-                    urgency_reason = rule["reason"]
-                elif "absolute_low" in rule and val_num <= rule["absolute_low"]:
-                    is_urgent = True
-                    urgency_reason = rule["reason"]
-
-        if obs.status == ObservationStatus.POTENTIALLY_URGENT.value:
-            is_urgent = True
-            if not urgency_reason:
-                urgency_reason = f"Observation {obs.test_name} marked as needing prompt medical attention."
-
-        if is_urgent:
+        urgency_reason = assess_observation_urgency(obs)
+        if urgency_reason:
             urgent_items.append(UrgentAlertItem(
                 test_name=obs.test_name,
                 observed_value=f"{obs.value_text or obs.value_numeric} {obs.unit or ''}".strip(),

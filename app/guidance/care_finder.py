@@ -22,7 +22,7 @@ from app.api.auth import decrypt_api_key
 from app.config import settings
 from app.database.models import Observation, ObservationStatus, Report
 from app.database.repositories import ObservationRepository, ReportRepository, UserRepository
-from app.guidance.health_advisor import CRITICAL_THRESHOLDS
+from app.guidance.health_advisor import assess_observation_urgency
 from app.schemas.care import (
     CareTriageResponse,
     NearbyCareResponse,
@@ -143,23 +143,7 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 def _is_observation_urgent(obs: Observation) -> bool:
     """Check whether a single observation crosses urgent clinical thresholds."""
-    if obs.status == ObservationStatus.POTENTIALLY_URGENT.value:
-        return True
-
-    val_text = (obs.value_text or "").strip().lower()
-    if obs.value_type == "qualitative" and any(k in val_text for k in ("positive", "reactive", "detected")):
-        return True
-
-    canonical = obs.canonical_test_name or obs.test_name
-    rule = CRITICAL_THRESHOLDS.get(canonical)
-    if rule and obs.value_numeric is not None:
-        if "high_multiplier" in rule and obs.reference_high and obs.value_numeric >= obs.reference_high * rule["high_multiplier"]:
-            return True
-        if "absolute_high" in rule and obs.value_numeric >= rule["absolute_high"]:
-            return True
-        if "absolute_low" in rule and obs.value_numeric <= rule["absolute_low"]:
-            return True
-    return False
+    return assess_observation_urgency(obs) is not None
 
 
 def _build_deterministic_triage(
@@ -328,8 +312,10 @@ Analyze this medical report and recommend appropriate medical SPECIALTIES (NOT s
 RULES:
 1. Never invent or mention specific doctor names, hospital names, or clinics.
 2. Only recommend medical specialties (e.g., Endocrinologist, Cardiologist, Hepatologist, Nephrologist, Hematologist, Pulmonologist, General Physician) and whether urgent hospital evaluation is needed.
-3. Correlate multiple abnormal vitals together so the user knows which specialist to prioritize first.
-4. Keep urgency_level as "{base_triage.urgency_level}" if already "urgent", otherwise choose "routine" or "preventive".
+3. Treat 'Non-Reactive', 'Negative', 'Not Detected', 'Absent', and 'Normal' as NORMAL results—never flag them as abnormal or urgent.
+4. Distinguish mild borderline elevations (e.g., LDL 104 vs <100, mildly elevated urine mucus) from clinically significant or urgent findings, and avoid unnecessary alarm.
+5. Correlate multiple abnormal vitals together so the user knows which specialist to prioritize first.
+6. Keep urgency_level as "{base_triage.urgency_level}" if already "urgent", otherwise choose "routine" or "preventive".
 
 REPORT CONTEXT:
 Type: {report.report_type or 'Medical Report'}
